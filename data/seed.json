@@ -1,0 +1,88 @@
+{
+  "contacts": {
+    "people": "people@acmevoice.example",
+    "it": "it-help@acmevoice.example",
+    "payroll": "payroll@acmevoice.example"
+  },
+  "personas": [
+    {
+      "id": "priya",
+      "name": "Priya Shah",
+      "role": "Support Engineer",
+      "team": "Customer Support Engineering",
+      "location": "Remote (Austin, US Central)",
+      "manager": "Marcus Lee (Support Engineering Manager)",
+      "buddy": "Tom Becker",
+      "direct_reports": [],
+      "first_one_on_one": "today at 2:00 PM with Marcus",
+      "tools": [
+        "Okta",
+        "Slack",
+        "Zoom",
+        "GitHub",
+        "Zendesk",
+        "1Password"
+      ],
+      "checklist": [
+        "Set up Okta and 1Password",
+        "Join #support-eng and #new-hires on Slack",
+        "Complete security training in Workday (due Friday)",
+        "2:00 PM: first 1:1 with Marcus"
+      ]
+    },
+    {
+      "id": "jordan",
+      "name": "Jordan Rivera",
+      "role": "Marketing Coordinator",
+      "team": "Brand Marketing",
+      "location": "Remote (Toronto, Eastern)",
+      "manager": "Aisha Khan (Head of Brand)",
+      "buddy": "Lena Ortiz",
+      "direct_reports": [],
+      "first_one_on_one": "today at 11:30 AM with Aisha",
+      "tools": [
+        "Okta",
+        "Slack",
+        "Zoom",
+        "Figma",
+        "HubSpot",
+        "Notion"
+      ],
+      "checklist": [
+        "Set up Okta and request Figma and HubSpot access",
+        "Read the brand guidelines in Notion",
+        "Complete security training in Workday (due Friday)",
+        "11:30 AM: first 1:1 with Aisha"
+      ]
+    },
+    {
+      "id": "sam",
+      "name": "Sam Okafor",
+      "role": "Engineering Manager",
+      "team": "Voice Platform Engineering",
+      "location": "Remote (London, UK)",
+      "manager": "Elena Park (VP Engineering)",
+      "buddy": "Raj Mehta",
+      "direct_reports": [
+        "Chris Nguyen",
+        "Dana Wells",
+        "Omar Haddad"
+      ],
+      "first_one_on_one": "today at 4:00 PM UK time with Elena",
+      "tools": [
+        "Okta",
+        "Slack",
+        "Zoom",
+        "GitHub",
+        "Jira",
+        "Workday (manager view)"
+      ],
+      "checklist": [
+        "Set up Okta and confirm Workday manager access",
+        "Review your team's current sprint in Jira",
+        "Complete security training and new-manager training in Workday (due Friday)",
+        "4:00 PM: first 1:1 with Elena; schedule intro 1:1s with your three reports this week"
+      ]
+    }
+  ]
+}
