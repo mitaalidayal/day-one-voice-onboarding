@@ -15,3 +15,6 @@ wheels/
 
 # Personal working notes for Claude Code (kept local)
 CLAUDE.md
+
+# Models are downloaded at build time (scripts/vercel_build.py), not committed
+.models/

@@ -183,3 +183,16 @@ Format: **symptom → how we found it → cause → fix → lesson.**
 - **Cause:** the LLM role-played the draft step in words instead of calling the tool (same family as #24).
 - **Fix (both):** (a) prompt rule: "you MUST call create_ticket; never say 'I'll draft' or 'should I file it' before it returns"; (b) `nothing_pending` now tells the agent "no draft yet, don't say anything failed, call create_ticket and ask again", so a slip recovers smoothly.
 - **Lesson:** a prompt lowers how often the LLM slips; the tool's reply decides how gracefully it recovers. Design both.
+
+## Hosting
+
+### 27. Model download hung at 0 bytes
+- **Symptom:** downloading the two FastEmbed models into `.models/` sat at a 0-byte `.incomplete` file for 6+ minutes.
+- **Cause:** Hugging Face's newer "xet" transfer backend. With `HF_HUB_DISABLE_XET=1` (plain HTTPS), the same download took 10 s.
+- **Fix:** `scripts/vercel_build.py` sets `HF_HUB_DISABLE_XET=1` before downloading, so the Vercel build doesn't hang.
+- **Lesson:** a build step that downloads things is a network dependency; test it the way the build server will run it.
+
+### Experiment: where the "1 GB" really came from
+- Measured by stage: imports 106 MB → + embedder 263 MB → + reranker 365 MB → **embedding all 90 chunks at startup: peak ~1,080 MB, ~17 s**.
+- With the chunk vectors precomputed (`data/handbook_index.npz`): **peak 393 MB, 0.8 s** startup. Search tests unchanged (34/34).
+- **Lesson:** I first called it "the app needs 1 GB". It was a one-time startup spike. Measure each stage before deciding infrastructure.

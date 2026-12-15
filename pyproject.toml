@@ -22,3 +22,11 @@ package = false
 dev = [
     "pytest>=9.2.0",
 ]
+
+# Vercel (hosting decision: option C). Entry point + build step.
+[tool.vercel]
+entrypoint = "app.server:app"
+
+[tool.vercel.scripts]
+# downloads the models into .models/ and fails the deploy if the handbook index is stale
+build = "python scripts/vercel_build.py"

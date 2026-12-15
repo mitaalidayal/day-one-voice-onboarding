@@ -9,8 +9,12 @@ import json
 import sqlite3
 from pathlib import Path
 
+import os
+
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "dayone.db"
+# Vercel's code folder is read-only; /tmp is writable. Nothing here needs to outlive the instance:
+# personas are rebuilt from seed.json at startup and tickets are session-only.
+DB_PATH = Path(os.getenv("DAYONE_DB_PATH") or ("/tmp/dayone.db" if os.getenv("VERCEL") else ROOT / "dayone.db"))
 SEED_PATH = ROOT / "data" / "seed.json"
 
 

@@ -1,12 +1,15 @@
 """Handbook search: chunk -> hybrid retrieve -> rerank -> cutoff (D10).
 
-Indexing (once, at startup):
+Indexing (chunking at startup; embeddings PRECOMPUTED by scripts/build_index.py):
   1. Parse each markdown document into sections by heading (H2/H3).
   2. Chunk: a section under CHUNK_TOKENS stays whole; a longer one is split into
      ~CHUNK_TOKENS windows at paragraph/sentence boundaries, with OVERLAP_TOKENS of overlap.
   3. Every chunk is prefixed with its heading path ("Benefits Guide › Retirement"),
      so a chunk keeps its context and its citation.
   4. Index each chunk twice: an embedding (meaning) and a SQLite FTS5 row (keywords).
+     The embeddings are loaded from data/handbook_index.npz, built ahead of time. Embedding all
+     chunks at startup took ~17 s and spiked memory to ~1 GB; loading them takes milliseconds.
+     A fingerprint of the chunk texts guards against a stale index (see StaleIndexError).
 
 Searching:
   1. Keyword search (FTS5, BM25) and meaning search (embeddings) each return CANDIDATES.
@@ -16,6 +19,8 @@ Searching:
      so the LLM has nothing to invent an answer from.
 """
 
+import hashlib
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -27,7 +32,10 @@ from markdown.extensions.toc import slugify
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
-DOCS_DIR = Path(__file__).resolve().parent.parent / "data" / "handbook"
+ROOT = Path(__file__).resolve().parent.parent
+DOCS_DIR = ROOT / "data" / "handbook"
+INDEX_PATH = ROOT / "data" / "handbook_index.npz"            # precomputed chunk embeddings
+MODELS_DIR = Path(os.getenv("DAYONE_MODELS_DIR", ROOT / ".models"))  # downloaded at build time
 
 CHUNK_TOKENS = 300    # both models read max 512 tokens; the reranker must fit question + chunk
 OVERLAP_TOKENS = 50   # ~15%: a sentence near a boundary still lands whole in one chunk
@@ -92,11 +100,22 @@ def split_sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
 
 
+class StaleIndexError(RuntimeError):
+    """The handbook changed but data/handbook_index.npz wasn't rebuilt. Fail loudly instead of
+    serving vectors that no longer match the text (wrong answers, wrong citations)."""
+
+
+def load_models(offline: bool = True):
+    """Models live in MODELS_DIR. offline=True never touches the network (production)."""
+    kw = {"cache_dir": str(MODELS_DIR), "local_files_only": offline}
+    return TextEmbedding(EMBED_MODEL, **kw), TextCrossEncoder(RERANK_MODEL, **kw)
+
+
 class Handbook:
-    def __init__(self, docs_dir: Path = DOCS_DIR):
-        """Load models, chunk every document, build both indexes (a few seconds at startup)."""
-        self.embedder = TextEmbedding(EMBED_MODEL)
-        self.reranker = TextCrossEncoder(RERANK_MODEL)
+    def __init__(self, docs_dir: Path = DOCS_DIR, index_path: Path = INDEX_PATH, build: bool = False):
+        """Load models, chunk every document, load the precomputed vectors, build the keyword index.
+        build=True embeds the chunks instead of loading them (only scripts/build_index.py does this)."""
+        self.embedder, self.reranker = load_models(offline=not build)
         self.tokenizer = self.embedder.model.tokenizer  # count tokens the way the model does
         self.docs: dict[str, dict] = {}                  # slug -> {title, path}
         self.chunks: list[dict] = []
@@ -115,12 +134,25 @@ class Handbook:
                     })
 
         indexed = [c["indexed"] for c in self.chunks]
-        self.vectors = np.array(list(self.embedder.embed(indexed)))
+        self.fingerprint = hashlib.sha256("\n\0".join([EMBED_MODEL, *indexed]).encode()).hexdigest()
+        if build:
+            self.vectors = np.array(list(self.embedder.embed(indexed)), dtype=np.float32)
+        else:
+            if not index_path.exists():
+                raise StaleIndexError(f"{index_path.name} is missing. Run: python scripts/build_index.py")
+            saved = np.load(index_path)
+            if str(saved["fingerprint"]) != self.fingerprint:
+                raise StaleIndexError("The handbook changed since the index was built. "
+                                      "Run: python scripts/build_index.py")
+            self.vectors = saved["vectors"]
 
         # Keyword index: SQLite FTS5 (BM25 ranking, porter stemming: "carries" matches "carry")
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(body, tokenize='porter unicode61')")
         self.db.executemany("INSERT INTO chunks_fts (rowid, body) VALUES (?, ?)", list(enumerate(indexed)))
+
+    def save_index(self, index_path: Path = INDEX_PATH):
+        np.savez(index_path, vectors=self.vectors, fingerprint=np.array(self.fingerprint))
 
     def _tokens(self, text: str) -> int:
         return len(self.tokenizer.encode(text, add_special_tokens=False).ids)

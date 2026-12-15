@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.actions import Session
+from app.limits import LIMITER, PAUSED_MESSAGE, VOICE_ENABLED, env_int, visitor_id
 from app.rag import Handbook
 
 load_dotenv()
@@ -32,6 +33,28 @@ DEEPGRAM_API_KEY = os.environ["DEEPGRAM_API_KEY"]  # crash at startup if missing
 VOICE = os.getenv("DAYONE_VOICE", "aura-2-thalia-en")
 DEBUG = os.getenv("DAYONE_DEBUG", "0") == "1"  # D16: full text only when debugging locally
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+# Session limits (D12, revised for the hosted demo). Enforced HERE, not in the browser,
+# so editing the page can't keep a session (and the Deepgram meter) running.
+# 4 minutes leaves a safe buffer under Vercel Hobby's 300 s function limit (cold start, connecting,
+# the goodbye playing). Configurable via environment variables.
+SESSION_MAX_S = env_int("DAYONE_SESSION_SECONDS", 240)         # cap: 4:00
+WARN_LEFT_S = env_int("DAYONE_WARNING_SECONDS_LEFT", 30)       # warning at 3:30 (30 s left)
+CLOSE_TIME_LIMIT = 4000  # custom WebSocket close code: "ended on purpose", not a dropped connection
+CLOSE_REFUSED = 4001     # custom close code: session not started (rate limit, paused)
+
+NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 10: "ten", 15: "fifteen",
+                20: "twenty", 30: "thirty", 45: "forty-five"}
+
+
+def say_duration(seconds: int) -> str:
+    """240 -> 'four minutes', 30 -> 'thirty seconds', 60 -> 'a minute' (written for TTS, D8)."""
+    if seconds == 60:
+        return "a minute"
+    if seconds % 60 == 0:
+        n = seconds // 60
+        return f"{NUMBER_WORDS.get(n, n)} minutes"
+    return f"{NUMBER_WORDS.get(seconds, seconds)} seconds"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("dayone")
@@ -288,6 +311,12 @@ async def personas():
     return [db.get_persona(p["id"]) for p in db.list_personas()]
 
 
+@app.get("/api/status")
+async def status():
+    """Lets the page show 'paused' before anyone taps the mic (emergency switch)."""
+    return {"voice_enabled": VOICE_ENABLED, "message": "" if VOICE_ENABLED else PAUSED_MESSAGE}
+
+
 @app.get("/api/contacts")
 async def contacts():
     """For the sidebar 'Need a human?' card. Fake .example addresses only."""
@@ -398,6 +427,21 @@ async def voice_session(browser: WebSocket, persona: str = "priya"):
     if profile is None:
         await browser.close(code=1008, reason="unknown persona")
         return
+    # Public-demo limits, checked BEFORE opening a (billed) Deepgram connection.
+    visitor = visitor_id(browser)
+    allowed, why, retry_after = LIMITER.try_start(visitor)
+    if not allowed:
+        log.info("refused   %s", why if DEBUG else why.split(".")[0])
+        await browser.send_json({"type": "Unavailable", "text": why, "retry_after": retry_after})
+        await browser.close(code=CLOSE_REFUSED, reason="limit")
+        return
+    try:
+        await run_session(browser, profile, persona)
+    finally:
+        LIMITER.finish(visitor)
+
+
+async def run_session(browser: WebSocket, profile: dict, persona: str):
     session = Session(profile, STATE["contacts"])
     log.info("session started (persona=%s)", persona)
     client = AsyncDeepgramClient(api_key=DEEPGRAM_API_KEY)
@@ -406,6 +450,41 @@ async def voice_session(browser: WebSocket, persona: str = "priya"):
         await agent.send_raw(build_settings(profile, STATE["contacts"]))
         settings_applied = asyncio.Event()  # docs: don't send audio before SettingsApplied
         mic_bytes = 0  # debug: how much mic audio we forwarded recently
+
+        async def end_session(spoken: str, written: str):
+            """Say goodbye, show why, then close. Spoken via the agent's own voice (InjectAgentMessage)."""
+            try:
+                await agent.send_raw({"type": "InjectAgentMessage", "message": spoken, "behavior": "interrupt"})
+                await browser.send_json({"type": "SessionNotice", "kind": "ended", "text": written})
+                await asyncio.sleep(6)  # let the goodbye play before hanging up
+                await browser.close(code=CLOSE_TIME_LIMIT, reason="session limit")
+            except Exception:  # the tab may already be gone; the session ends either way
+                pass
+
+        async def session_clock():
+            """Session cap (4:00 by default), with a spoken + written warning near the end."""
+            await settings_applied.wait()
+            loop = asyncio.get_running_loop()
+            started, warned = loop.time(), False
+            await browser.send_json({"type": "SessionTimer", "seconds": SESSION_MAX_S, "warn_left": WARN_LEFT_S})
+            while True:
+                await asyncio.sleep(1)
+                now = loop.time()
+                if not warned and now - started >= SESSION_MAX_S - WARN_LEFT_S:
+                    warned = True
+                    left = say_duration(WARN_LEFT_S)
+                    log.info("timer     %d s left", WARN_LEFT_S)
+                    # queue = say it after the current sentence, don't cut the agent off
+                    await agent.send_raw({"type": "InjectAgentMessage", "behavior": "queue",
+                                          "message": f"Heads up, we've got about {left} left in this demo."})
+                    await browser.send_json({"type": "SessionNotice", "kind": "warning",
+                                             "text": f"About {left} left in this demo session."})
+                if now - started >= SESSION_MAX_S:
+                    log.info("timer     session cap reached")
+                    total = say_duration(SESSION_MAX_S)
+                    return await end_session(
+                        f"That's our {total}! Thanks for trying Day One.",
+                        f"Session ended: demo sessions are capped at {total}. Tap the mic to start a new one.")
 
         async def browser_to_agent():
             """Mic audio from the browser -> Deepgram."""
@@ -506,7 +585,8 @@ async def voice_session(browser: WebSocket, persona: str = "priya"):
                 await browser.send_json(event)  # the page uses these for transcript + barge-in
 
         # Run both directions at once; when either ends (tab closed, Deepgram closed), stop both.
-        tasks = [asyncio.create_task(browser_to_agent()), asyncio.create_task(agent_to_browser())]
+        tasks = [asyncio.create_task(browser_to_agent()), asyncio.create_task(agent_to_browser()),
+                 asyncio.create_task(session_clock())]
         if DEBUG:
             tasks.append(asyncio.create_task(mic_meter()))
         try:

@@ -221,13 +221,34 @@ const STATES = {
 function setState(name, message) {
   const [pill, text] = STATES[name] || ["Disconnected", ""];
   $("voice").dataset.state = name === "hearing" ? "listening" : name;
-  $("stateText").textContent = pill;
-  let msg = message || text;
+  $("stateText").textContent = sessionEnds ? clockText() : pill;  // during a session the pill is the timer
+  let msg = message || (name === "idle" && pausedMsg) || text;  // paused demo: keep saying so
   if (muted && (name === "listening" || name === "hearing")) msg = "You're muted. Unmute to talk, or tap a question below.";
   $("status").textContent = msg;
   $("status").classList.toggle("error", name === "error");
 }
 const showError = (msg) => setState("error", msg);
+
+// ============================== Session timer (5-minute cap) ==============================
+// The SERVER enforces the cap; this only displays it. The dot keeps showing the state by colour.
+let sessionEnds = null, clockId = null, endNotice = null, warnLeftMs = 60_000, pausedMsg = "";
+function clockText() {
+  const left = Math.max(0, Math.ceil((sessionEnds - Date.now()) / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+function startClock(seconds, warnLeft = 60) {
+  sessionEnds = Date.now() + seconds * 1000;
+  warnLeftMs = warnLeft * 1000;
+  clearInterval(clockId);
+  clockId = setInterval(() => {
+    $("stateText").textContent = clockText();
+    $("voice").classList.toggle("last-minute", sessionEnds - Date.now() <= warnLeftMs);  // amber from the warning on
+  }, 250);
+}
+function stopClock() {
+  clearInterval(clockId); sessionEnds = null;
+  $("voice").classList.remove("last-minute");
+}
 
 // ============================== Waveform + orb glow ==============================
 // Bars follow the real audio level: your mic while you talk, Day One's audio while it speaks.
@@ -289,10 +310,13 @@ async function start() {
   ws.binaryType = "arraybuffer";
   ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playChunk(e.data));
   const sock = ws;
-  sock.onclose = () => {
+  sock.onclose = (e) => {
     if (ws !== sock) return;  // we closed it ourselves (End, or a newer session replaced it)
     stop();
-    showError("Connection dropped. Tap the mic to reconnect.");
+    // 4000 = time cap reached, 4001 = not started (rate limit or paused): show why, not "dropped"
+    if (e.code === 4000 || e.code === 4001) setState("idle", endNotice || "Session ended. Tap the mic to start a new one.");
+    else showError("Connection dropped. Tap the mic to reconnect.");
+    endNotice = null;
   };
 
   playCtx = new AudioContext({ sampleRate: OUT_RATE });
@@ -322,6 +346,7 @@ async function start() {
 
 function stop() {
   const sock = ws; ws = null; ready = false; sock?.close();
+  stopClock();
   micStream?.getTracks().forEach((t) => t.stop());
   micCtx?.close(); playCtx?.close();
   micCtx = playCtx = null; playing = []; nextPlayTime = 0;
@@ -378,10 +403,25 @@ function onEvent(ev) {
     case "ConversationText": onText(ev.role, ev.content); break;
     case "Sources": onSources(ev.sources); break;
     case "Tickets": renderTickets(ev.tickets); break;
+    case "SessionTimer": startClock(ev.seconds, ev.warn_left); setState($("voice").dataset.state); break;
+    case "Unavailable": endNotice = ev.text; break;  // the server is about to close with 4001
+    case "SessionNotice":
+      toast(ev.text);
+      if (ev.kind === "ended") endNotice = ev.text;
+      break;
     case "Error": showError("Something went wrong on our side. Tap the mic to try again."); break;
   }
 }
 
+// Emergency switch: if voice is paused, say so before anyone taps the mic.
+async function loadStatus() {
+  try {
+    const st = await (await fetch("/api/status")).json();
+    if (!st.voice_enabled) { pausedMsg = st.message; setState("idle"); }
+  } catch {}  // status is a nicety; the server still refuses sessions when paused
+}
+
 restWave();
+loadStatus();
 loadPersonas();
 loadContacts();

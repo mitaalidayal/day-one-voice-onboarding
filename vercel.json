@@ -1,0 +1,9 @@
+{
+  "functions": {
+    "app/server.py": {
+      "maxDuration": 300,
+      "includeFiles": "{.models/**,data/**,static/**}",
+      "excludeFiles": "{tests/**,data/content_draft.md}"
+    }
+  }
+}
