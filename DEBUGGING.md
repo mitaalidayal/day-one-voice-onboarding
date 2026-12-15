@@ -196,3 +196,9 @@ Format: **symptom → how we found it → cause → fix → lesson.**
 - Measured by stage: imports 106 MB → + embedder 263 MB → + reranker 365 MB → **embedding all 90 chunks at startup: peak ~1,080 MB, ~17 s**.
 - With the chunk vectors precomputed (`data/handbook_index.npz`): **peak 393 MB, 0.8 s** startup. Search tests unchanged (34/34).
 - **Lesson:** I first called it "the app needs 1 GB". It was a one-time startup spike. Measure each stage before deciding infrastructure.
+
+### 28. Vercel build failed: `LAMBDA_SIZE_EXCEEDED`, bundle 513.31 MB (limit 500 MB) (fix built, verify on redeploy)
+- **Good news first:** dependencies installed, models downloaded in ~4 s (the #27 fix worked), index check passed.
+- **Suspect:** Hugging Face's cache stores each model file once in `blobs/` and points to it from `snapshots/` with a symlink. Measured locally: 152 MB counting links once, **304 MB following them**. If Vercel's bundler copies the link targets, the models count twice (~150 MB extra).
+- **Fix:** `scripts/vercel_build.py` now flattens the cache after downloading: each symlink is replaced by the real file and `blobs/` is deleted. Tested on a copy: 304 MB → 152 MB following links, 0 symlinks left, models still load offline, search results unchanged. Expected bundle ≈ 360 MB.
+- **Lesson:** a size limit counts what the bundler *copies*, not what `du` shows. Symlinks and caches can double it.
