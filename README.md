@@ -1,6 +1,6 @@
 # Day One: voice onboarding buddy
 
-> 🚧 **Work in progress.** Core voice, handbook answers and IT tickets work. Sensitive-topic escalation, People team notifications and hosting are being built next.
+> 🚧 **Work in progress.** Core voice, handbook answers and IT tickets work, and it's deployed on Vercel. Sensitive-topic escalation and People team notifications are being built next; the public demo link will be shared once they're done.
 
 Day One is a voice assistant for remote new hires on their first day. They can ask the small questions they'd feel awkward asking their manager, by voice, and get a short answer with its source. It can also file IT tickets for them (only after they say yes), and it's designed to hand anything sensitive to a human instead of answering.
 
@@ -19,7 +19,7 @@ Everything is fictional: "Acme Voice" isn't a real company, and the people, poli
 - Sensitive topics (pay, leave, health, workplace concerns, performance) never answered, and handed to the People team with your consent
 - Slack notification to the People team, carrying no personal details
 - Simple metrics: what got asked, answered, escalated, and what the handbook is missing
-- Hosted demo link
+- Public demo link
 
 ## How it works
 
@@ -34,6 +34,8 @@ Deepgram Voice Agent:  Flux (speech-to-text) → Claude Haiku 4.5 (LLM) → Aura
 - **Handbook search:** documents are split by heading into chunks of at most 300 tokens, with overlap. Search combines keyword (SQLite FTS5) and meaning (local embeddings), then a reranker scores the results and a cutoff decides between "answer" and "I don't know".
 - **Safety rules live in code, not just the prompt.** The prompt asks the LLM to behave; the server enforces what matters (for example, no ticket without a real yes).
 - **Privacy by default:** no transcripts are stored, and tickets only last for the session.
+- **Built for a public demo:** sessions are capped at 4 minutes (enforced by the server, with a spoken warning), each visitor gets one session at a time and five an hour, and voice can be switched off with one setting.
+- **Hosting:** the whole app runs on Vercel (Hobby). Handbook embeddings are precomputed (`data/handbook_index.npz`), which cut startup from 17 s and ~1 GB of memory to under 1 s and ~400 MB. A fingerprint check fails the build if the handbook changes without a rebuild.
 
 **Stack:** Python, FastAPI, Deepgram Voice Agent API, FastEmbed, SQLite, plain HTML/CSS/JS, pytest.
 
@@ -43,10 +45,13 @@ Needs Python 3.14, [uv](https://docs.astral.sh/uv/) and a [Deepgram API key](htt
 
 ```bash
 uv sync
-cp .env.example .env              # then add your DEEPGRAM_API_KEY
-uv run uvicorn app.server:app     # open http://localhost:8000
-uv run pytest                     # tests run without a mic or API key
+cp .env.example .env                         # then add your DEEPGRAM_API_KEY
+uv run python scripts/vercel_build.py        # downloads the search models into .models/ (once)
+uv run uvicorn app.server:app                # open http://localhost:8000
+uv run pytest                                # tests run without a mic or API key
 ```
+
+Edited a handbook file in `data/handbook/`? Rebuild the index with `uv run python scripts/build_index.py`, or the server and the deploy will refuse to start with a stale index.
 
 ## Design notes
 
